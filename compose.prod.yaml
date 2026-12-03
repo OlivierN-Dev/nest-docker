@@ -1,0 +1,24 @@
+# Production overrides.
+#   docker compose -f compose.yaml -f compose.prod.yaml up --wait
+
+services:
+  api:
+    build:
+      context: .
+      target: node_prod
+    environment:
+      NODE_ENV: production
+    # Hardening: read-only filesystem, no Linux capabilities, no privilege escalation
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    environment:
+      MERCURE_EXTRA_DIRECTIVES: ""
+      # Tell browsers to use HTTPS only, for one year
+      CADDY_SERVER_EXTRA_DIRECTIVES: 'header Strict-Transport-Security "max-age=31536000; includeSubDomains"'

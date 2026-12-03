@@ -1,0 +1,60 @@
+# Caddy configuration
+# ===================
+#
+# Caddy is the only public entry point: it terminates HTTPS, compresses
+# responses, hosts the Mercure hub and forwards everything else to the API.
+#
+# Values written as {$NAME} come from environment variables (see compose.yaml).
+# In development this file is mounted live: edit it, then `docker compose restart caddy`.
+
+{
+	{$GLOBAL_OPTIONS}
+}
+
+{$CADDY_EXTRA_CONFIG}
+
+# SERVER_NAME defaults to "localhost, caddy:80":
+#   localhost  public access from the browser, with automatic HTTPS
+#   caddy:80   internal plain-HTTP access, used by the API to publish to Mercure
+{$SERVER_NAME:localhost} {
+	log
+
+	encode zstd gzip
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	route {
+		# Mercure hub: handles /.well-known/mercure and passes every other request on.
+		mercure {
+			# The site has two addresses (localhost on 443, caddy:80), so Caddy runs two
+			# servers and creates this hub twice. A shared name makes both copies use the
+			# same transport: an update published on http://caddy reaches the browsers
+			# subscribed on https://localhost.
+			name app
+			issuer {$MERCURE_ISSUER:https://localhost} {
+				publisher {
+					jwt {$MERCURE_PUBLISHER_JWT_KEY} {$MERCURE_PUBLISHER_JWT_ALG:HS256}
+				}
+				subscriber {
+					jwt {$MERCURE_SUBSCRIBER_JWT_KEY} {$MERCURE_SUBSCRIBER_JWT_ALG:HS256}
+				}
+			}
+			# Pin the token audience to the public URL, so the same token works whether
+			# the request comes through https://localhost or internally through http://caddy.
+			resource_identifier {$MERCURE_PUBLIC_URL:https://localhost/.well-known/mercure}
+			# Subscribers without a token may receive public updates only.
+			anonymous
+			subscriptions
+			{$MERCURE_EXTRA_DIRECTIVES}
+		}
+
+		# Everything else goes to the NestJS API.
+		reverse_proxy api:3000
+	}
+
+	{$CADDY_SERVER_EXTRA_DIRECTIVES}
+}

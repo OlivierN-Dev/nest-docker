@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Automated dependency updates: npm packages, Docker images and CI actions. See docs/updating.md.",
+  "extends": ["config:recommended", ":semanticCommits"],
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 5,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"]
+  },
+  "packageRules": [
+    {
+      "description": "One weekly pull request for every minor and patch update. Majors stay separate, to review their breaking changes.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "minor and patch updates"
+    },
+    {
+      "description": "NestJS packages are released together: update them together",
+      "matchPackageNames": ["@nestjs/**"],
+      "groupName": "NestJS"
+    }
+  ]
+}

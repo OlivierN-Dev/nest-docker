@@ -1,0 +1,179 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request: ~
+  workflow_dispatch: ~
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build images
+        run: docker compose build --pull
+
+      # On a fresh copy of the template, this step generates the NestJS project.
+      - name: Start services
+        run: docker compose up --wait --no-build
+
+      - name: Check HTTPS reachability
+        run: curl -fsSk -o /dev/null https://localhost/health
+
+      - name: Check Mercure reachability
+        run: |
+          status=$(curl -sSk -o /dev/null -w '%{http_code}' https://localhost/.well-known/mercure)
+          echo "Mercure answered HTTP $status"
+          [ "$status" -ge 400 ] && [ "$status" -lt 500 ]
+
+      - name: Unit tests
+        run: docker compose exec -T api pnpm test
+
+      - name: End-to-end tests
+        run: docker compose exec -T api pnpm test:e2e
+
+      - name: Smoke test through Caddy
+        run: docker compose exec -T -e BASE_URL=http://caddy api pnpm smoke
+
+      - name: Build production image
+        run: docker compose -f compose.yaml -f compose.prod.yaml build api
+
+      # Fails on HIGH or CRITICAL vulnerabilities that already have a fix available.
+      - name: Scan production image (Trivy)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest
+          image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+          app-api:latest
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+  # Pull requests only: every commit must follow Conventional Commits (commitlint.config.cjs).
+  commits:
+    name: Commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check commit messages
+        run: >
+          pnpm exec commitlint --verbose
+          --from ${{ github.event.pull_request.base.sha }}
+          --to ${{ github.event.pull_request.head.sha }}
+
+  lint-dockerfile:
+    name: Lint Dockerfiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          ignore: DL3008,DL3016
+
+  # Runs only on main, only after the tests pass. See docs/releases.md.
+  release:
+    name: Release
+    needs: [tests, lint-dockerfile]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          npx --yes
+          -p semantic-release@24
+          -p @semantic-release/changelog@6
+          -p @semantic-release/git@10
+          semantic-release
+
+      # semantic-release tags the release commit locally: no tag means no new release.
+      - name: Detect the new release
+        id: release
+        run: |
+          tag=$(git tag --points-at HEAD | head -n 1)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "Released: ${tag:-nothing}"
+
+      - name: Set up Docker Buildx
+        if: steps.release.outputs.tag != ''
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: steps.release.outputs.tag != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the API image
+        if: steps.release.outputs.tag != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: node_prod
+          push: true
+          tags: |
+            ${{ steps.release.outputs.image }}/api:${{ steps.release.outputs.version }}
+            ${{ steps.release.outputs.image }}/api:latest
+
+      - name: Publish the Caddy image
+        if: steps.release.outputs.tag != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/caddy/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.release.outputs.image }}/caddy:${{ steps.release.outputs.version }}
+            ${{ steps.release.outputs.image }}/caddy:latest

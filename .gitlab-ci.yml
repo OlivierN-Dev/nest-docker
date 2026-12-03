@@ -1,0 +1,102 @@
+# GitLab CI: same pipeline as .github/workflows/ci.yml.
+#
+# Requirements (see docs/releases.md):
+#   - a runner using the Docker executor in privileged mode (Docker-in-Docker)
+#   - a GITLAB_TOKEN CI/CD variable (project access token, scopes: api, write_repository)
+
+stages:
+  - test
+  - release
+  - publish
+
+variables:
+  DOCKER_TLS_CERTDIR: /certs
+
+tests:
+  stage: test
+  image: docker:29
+  services:
+    - docker:29-dind
+  rules:
+    - if: $CI_COMMIT_MESSAGE =~ /\[skip ci\]/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - docker compose build --pull
+    # On a fresh copy of the template, this step generates the NestJS project.
+    - docker compose up --wait --no-build
+    - docker compose exec -T api pnpm test
+    - docker compose exec -T api pnpm test:e2e
+    - docker compose exec -T -e BASE_URL=http://caddy api pnpm smoke
+    - docker compose -f compose.yaml -f compose.prod.yaml build api
+    # Fails on HIGH or CRITICAL vulnerabilities that already have a fix available.
+    - apk add --no-cache trivy
+    - trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress app-api:latest
+  after_script:
+    - docker compose logs || true
+
+# Merge requests only: every commit must follow Conventional Commits (commitlint.config.cjs).
+commits:
+  stage: test
+  image: node:22-bookworm-slim
+  variables:
+    GIT_DEPTH: 0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+    - npm install --global pnpm@10
+    - pnpm install --frozen-lockfile
+  script:
+    - pnpm exec commitlint --verbose --from "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --to HEAD
+
+release:
+  stage: release
+  image: node:22-bookworm-slim
+  rules:
+    - if: $CI_COMMIT_MESSAGE =~ /\[skip ci\]/
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+  script:
+    - >
+      npx --yes
+      -p semantic-release@24
+      -p @semantic-release/changelog@6
+      -p @semantic-release/git@10
+      -p @semantic-release/gitlab@13
+      semantic-release
+    # semantic-release tags the release commit locally: no tag means no new release.
+    - echo "RELEASE_TAG=$(git tag --points-at HEAD | head -n 1)" > release.env
+  artifacts:
+    reports:
+      dotenv: release.env
+
+# Builds and pushes the production images of a new release to the GitLab registry.
+images:
+  stage: publish
+  image: docker:29
+  services:
+    - docker:29-dind
+  needs: [release]
+  rules:
+    - if: $CI_COMMIT_MESSAGE =~ /\[skip ci\]/
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - |
+      if [ -z "$RELEASE_TAG" ]; then
+        echo "No new release, nothing to publish."
+        exit 0
+      fi
+    - apk add --no-cache git
+    # Build from the release commit, which holds the bumped package.json version.
+    - git fetch --tags origin && git checkout "$RELEASE_TAG"
+    - echo "$CI_JOB_TOKEN" | docker login -u gitlab-ci-token --password-stdin "$CI_REGISTRY"
+    - version="${RELEASE_TAG#v}"
+    - docker build --target node_prod -t "$CI_REGISTRY_IMAGE/api:$version" -t "$CI_REGISTRY_IMAGE/api:latest" .
+    - docker build -f docker/caddy/Dockerfile -t "$CI_REGISTRY_IMAGE/caddy:$version" -t "$CI_REGISTRY_IMAGE/caddy:latest" .
+    - docker push --all-tags "$CI_REGISTRY_IMAGE/api"
+    - docker push --all-tags "$CI_REGISTRY_IMAGE/caddy"

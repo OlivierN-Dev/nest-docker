@@ -1,0 +1,48 @@
+# Development overrides, loaded automatically by `docker compose`.
+
+services:
+  api:
+    build:
+      context: .
+      target: node_dev
+    volumes:
+      - ./:/app
+      - pnpm_store:/root/.local/share/pnpm/store
+    environment:
+      NODE_ENV: development
+      APP_NAME: ${APP_NAME:-app}
+      MAILER_URL: smtp://mailpit:1025
+    ports:
+      # Node debugger, reachable from your machine only
+      - "127.0.0.1:9229:9229"
+    tty: true
+
+  caddy:
+    environment:
+      # Mercure debug UI: https://localhost/.well-known/mercure/debug/
+      MERCURE_EXTRA_DIRECTIVES: playground
+    volumes:
+      # Live config: edit config/caddy/Caddyfile, then `docker compose restart caddy`
+      - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+
+  database:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  # Optional: docker compose --profile mailer up --wait
+  # Web UI for captured emails: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit
+    profiles: [mailer]
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+    ports:
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  pnpm_store:
