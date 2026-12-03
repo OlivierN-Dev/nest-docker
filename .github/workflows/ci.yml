@@ -80,12 +80,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
+
+      # The template repository itself has no package.json: the project is generated on first run.
+      - name: Detect a generated project
+        id: project
+        run: echo "exists=$([ -f package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
+        if: steps.project.outputs.exists == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Check commit messages
+        if: steps.project.outputs.exists == 'true'
         run: >
           pnpm exec commitlint --verbose
           --from ${{ github.event.pull_request.base.sha }}
@@ -124,15 +130,20 @@ jobs:
         with:
           node-version: 22
 
+      # The template repository itself has no package.json: nothing to release there.
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >
-          npx --yes
-          -p semantic-release@24
-          -p @semantic-release/changelog@6
-          -p @semantic-release/git@10
-          semantic-release
+        run: |
+          if [ ! -f package.json ]; then
+            echo "No package.json: template repository, nothing to release."
+            exit 0
+          fi
+          npx --yes \
+            -p semantic-release@24 \
+            -p @semantic-release/changelog@6 \
+            -p @semantic-release/git@10 \
+            semantic-release
 
       # semantic-release tags the release commit locally: no tag means no new release.
       - name: Detect the new release

@@ -46,6 +46,16 @@ documented recipes (each project sets them up differently).
 
 Requirements: [Docker Desktop](https://docs.docker.com/desktop/), or Docker Engine with Compose 2.20 or later.
 
+Create a new project:
+
+```bash
+npm create nest-docker@latest my-api     # or: pnpm create nest-docker my-api
+cd my-api
+make start
+```
+
+Or work from a copy of this repository:
+
 ```bash
 cp .env.example .env     # optional in development, documents every setting
 docker compose build --pull

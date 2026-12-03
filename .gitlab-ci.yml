@@ -46,9 +46,15 @@ commits:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   before_script:
     - apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+  script:
+    # The template repository itself has no package.json: the project is generated on first run.
+    - |
+      if [ ! -f package.json ]; then
+        echo "No package.json: template repository, nothing to check."
+        exit 0
+      fi
     - npm install --global pnpm@10
     - pnpm install --frozen-lockfile
-  script:
     - pnpm exec commitlint --verbose --from "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --to HEAD
 
 release:
@@ -61,6 +67,12 @@ release:
   before_script:
     - apt-get update && apt-get install -y --no-install-recommends git ca-certificates
   script:
+    - |
+      if [ ! -f package.json ]; then
+        echo "No package.json: template repository, nothing to release."
+        echo "RELEASE_TAG=" > release.env
+        exit 0
+      fi
     - >
       npx --yes
       -p semantic-release@24
